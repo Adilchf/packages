@@ -28,6 +28,8 @@ import kotlin.Result;
 import kotlin.Unit;
 import kotlin.jvm.functions.Function1;
 import org.jetbrains.annotations.NotNull;
+import io.flutter.plugin.common.MethodCall;
+import io.flutter.plugin.common.MethodChannel;
 
 /**
  * Flutter plugin providing access to local authentication.
@@ -37,7 +39,8 @@ import org.jetbrains.annotations.NotNull;
 public class LocalAuthPlugin implements FlutterPlugin, ActivityAware, LocalAuthApi {
   private Activity activity;
   private AuthenticationHelper authHelper;
-
+  private CryptoAuthHelper cryptoAuthHelper;
+  private MethodChannel cryptoChannel;
   @VisibleForTesting final AtomicBoolean authInProgress = new AtomicBoolean(false);
 
   private Lifecycle lifecycle;
@@ -159,6 +162,45 @@ public class LocalAuthPlugin implements FlutterPlugin, ActivityAware, LocalAuthA
       ResultUtilsKt.completeWithValue(callback, value);
     }
   }
+    private void onCryptoMethodCall(
+            @NonNull MethodCall call, @NonNull MethodChannel.Result result) {
+        if (!"authenticateWithCryptoObject".equals(call.method)) {
+            result.notImplemented();
+            return;
+        }
+
+        if (activity == null || !(activity instanceof FragmentActivity)) {
+            result.error("no_activity", "Plugin not attached to a FragmentActivity", null);
+            return;
+        }
+
+        if (cryptoAuthHelper == null) {
+            cryptoAuthHelper = new CryptoAuthHelper((FragmentActivity) activity);
+        }
+
+        String title = call.argument("title") != null ? call.argument("title") : "Authenticate";
+        String subtitle = call.argument("subtitle") != null ? call.argument("subtitle") : "";
+        String negativeButtonText =
+                call.argument("negativeButtonText") != null
+                        ? call.argument("negativeButtonText")
+                        : "Cancel";
+        String sessionPayloadStr =
+                call.argument("sessionPayload") != null ? call.argument("sessionPayload") : "ekyc_auth";
+        byte[] sessionPayload = sessionPayloadStr.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+        cryptoAuthHelper.authenticate(
+                title,
+                subtitle,
+                negativeButtonText,
+                sessionPayload,
+                (success, encryptedTokenBase64, error) -> {
+                    java.util.Map<String, Object> response = new java.util.HashMap<>();
+                    response.put("success", success);
+                    response.put("encryptedToken", encryptedTokenBase64);
+                    response.put("error", error);
+                    result.success(response);
+                });
+    }
 
   @VisibleForTesting
   public boolean isDeviceSecure() {
@@ -195,11 +237,17 @@ public class LocalAuthPlugin implements FlutterPlugin, ActivityAware, LocalAuthA
   @Override
   public void onAttachedToEngine(@NonNull FlutterPluginBinding binding) {
     LocalAuthApi.Companion.setUp(binding.getBinaryMessenger(), this);
+      cryptoChannel = new MethodChannel(binding.getBinaryMessenger(), "my_crypto_channel/methods");
+      cryptoChannel.setMethodCallHandler(this::onCryptoMethodCall);
   }
 
   @Override
   public void onDetachedFromEngine(@NonNull FlutterPluginBinding binding) {
     LocalAuthApi.Companion.setUp(binding.getBinaryMessenger(), null);
+      if (cryptoChannel != null) {
+          cryptoChannel.setMethodCallHandler(null);
+          cryptoChannel = null;
+      }
   }
 
   private void setServicesFromActivity(Activity activity) {
